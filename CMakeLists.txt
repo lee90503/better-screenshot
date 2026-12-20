@@ -34,11 +34,11 @@ if(ENABLE_QT)
   )
 endif()
 
+if(WIN32)
+  target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE version psapi)
+endif()
+
 if(WIN32 AND ENABLE_QT)
-  # Qt TLS backend, taken from the same obs-deps Qt build that OBS Studio 33
-  # ships with. It is installed next to the plugin DLL
-  # (<plugins root>/better-screenshot/tls/) so configure_qt_tls_plugin_paths()
-  # in plugin-main.cpp can find it via the module's own directory.
   install(FILES
     "${CMAKE_SOURCE_DIR}/data/obs-studio/bin/64bit/tls/qschannelbackend.dll"
     DESTINATION "${CMAKE_PROJECT_NAME}/tls"
@@ -50,6 +50,8 @@ target_sources(
   ${CMAKE_PROJECT_NAME}
   PRIVATE
     src/plugin-main.cpp
+    src/game-detector.cpp
+    src/game-detector.hpp
     src/screenshot-capture.cpp
     src/screenshot-capture.hpp
     src/screenshot-service.cpp
