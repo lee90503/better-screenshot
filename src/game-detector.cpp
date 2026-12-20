@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <sstream>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -25,6 +26,14 @@ std::string sanitize_filename(const std::string &raw) {
     return out;
 }
 
+static bool is_generic_engine_exe(const std::string &exe_name) {
+    std::string lower = exe_name;
+    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    return lower.find("-win64-shipping.exe") != std::string::npos ||
+           lower.find("-win32-shipping.exe") != std::string::npos ||
+           lower == "game.exe" || lower == "client.exe" || lower == "launcher.exe";
+}
+
 #ifdef _WIN32
 static std::string wide_to_utf8(const std::wstring &wstr) {
     if (wstr.empty()) return "";
@@ -42,7 +51,54 @@ static std::wstring utf8_to_wide(const std::string &str) {
     return wstr;
 }
 
+// 模仿 Hadowplay 邏輯：從執行檔完整路徑往上回溯，過濾掉 Binaries/Win64/Client/Game 等子資料夾，取出真正的遊戲資料夾名稱
+static std::string extract_game_folder_from_path(const std::wstring &exe_path) {
+    std::vector<std::string> parts;
+    std::string utf8_path = wide_to_utf8(exe_path);
+    std::stringstream ss(utf8_path);
+    std::string segment;
+    while (std::getline(ss, segment, '\\')) {
+        if (!segment.empty()) parts.push_back(segment);
+    }
+    if (parts.size() < 2) return "";
+
+    // 移除最後一項 (.exe 檔名)，從最靠近執行檔的資料夾開始往回找
+    parts.pop_back();
+
+    auto is_ignored_dir = [](const std::string &dir) -> bool {
+        std::string lower = dir;
+        std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+        return lower == "win64" || lower == "win32" || lower == "binaries" ||
+               lower == "client" || lower == "game" || lower == "engine" ||
+               lower == "bin" || lower == "x64" || lower == "x86" ||
+               lower == "shipping" || lower == "retail" || lower == "release" ||
+               lower == "common" || lower == "steamapps" || lower == "games" ||
+               lower == "program files" || lower == "program files (x86)" ||
+               (lower.size() == 2 && lower[1] == ':');
+    };
+
+    for (int i = static_cast<int>(parts.size()) - 1; i >= 0; --i) {
+        std::string dir = parts[i];
+        if (is_ignored_dir(dir)) continue;
+
+        // 若遇到像 "Wuthering Waves Game" 這種帶有 " Game" 後綴的資料夾，自動去掉後綴使其與 Hadowplay 完全一致
+        if (dir.size() > 5 && dir.substr(dir.size() - 5) == " Game") {
+            dir = dir.substr(0, dir.size() - 5);
+        }
+        std::string clean = sanitize_filename(dir);
+        if (!clean.empty()) return clean;
+    }
+    return "";
+}
+
 static std::string get_friendly_exe_name(const std::wstring &exe_path, const std::string &exe_filename) {
+    // 1. 若為通用引擎執行檔 (如 Client-Win64-Shipping.exe)，優先仿照 Hadowplay 從安裝路徑提取英文遊戲名稱
+    if (is_generic_engine_exe(exe_filename)) {
+        std::string folder_name = extract_game_folder_from_path(exe_path);
+        if (!folder_name.empty()) return folder_name;
+    }
+
+    // 2. 讀取 .exe 內建的 FileDescription 或 ProductName
     DWORD handle = 0;
     DWORD ver_size = GetFileVersionInfoSizeW(exe_path.c_str(), &handle);
     if (ver_size > 0) {
@@ -58,7 +114,6 @@ static std::string get_friendly_exe_name(const std::wstring &exe_path, const std
                 swprintf_s(sub_block, L"\\StringFileInfo\\%04x%04x\\FileDescription", lpTranslate[0].wLanguage, lpTranslate[0].wCodePage);
                 if (VerQueryValueW(ver_data.data(), sub_block, &buffer, &len) && len > 1) {
                     std::string desc = sanitize_filename(wide_to_utf8(static_cast<wchar_t*>(buffer)));
-                    // 過濾掉 Unreal Engine 等通用引擎預設描述
                     if (!desc.empty() && desc != "Unreal Engine" && desc != "Client-Win64-Shipping") return desc;
                 }
 
@@ -70,6 +125,15 @@ static std::string get_friendly_exe_name(const std::wstring &exe_path, const std
             }
         }
     }
+
+    // 3. 若依然沒有描述，再嘗試從安裝資料夾名稱提取
+    std::string fallback_folder = extract_game_folder_from_path(exe_path);
+    if (!fallback_folder.empty() && !is_generic_engine_exe(exe_filename)) {
+        // 保留一般遊戲的 exe 名稱作為次要選擇
+    } else if (!fallback_folder.empty()) {
+        return fallback_folder;
+    }
+
     size_t dot = exe_filename.rfind('.');
     std::string base = (dot != std::string::npos) ? exe_filename.substr(0, dot) : exe_filename;
     return sanitize_filename(base);
@@ -122,12 +186,13 @@ static bool is_excluded(const std::string &exe_name, const std::string &csv) {
     return false;
 }
 
-static bool is_generic_engine_exe(const std::string &exe_name) {
-    std::string lower = exe_name;
-    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-    return lower.find("-win64-shipping.exe") != std::string::npos ||
-           lower.find("-win32-shipping.exe") != std::string::npos ||
-           lower == "game.exe" || lower == "client.exe" || lower == "launcher.exe";
+static std::string apply_hado_aliases(const std::string &name) {
+    // 常見遊戲中英文別名對照，確保與 Hadowplay 完全一致
+    if (name == "\xE9\xB3\xB4\xE6\xBD\xAE") return "Wuthering Waves"; // 鳴潮
+    if (name == "\xE5\x8E\x9F\xE7\xA5\x9E") return "Genshin Impact";   // 原神
+    if (name == "\xE5\xB4\xA9\xE5\xA3\x9E\xEF\xBC\x9A\xE6\x98\x9F\xE7\xA9\xB9\xE9\x90\xB5\xE9\x81\x93") return "Honkai: Star Rail";
+    if (name == "\xE7\xB5\x95\xE5\x8D\x80\xE9\x9B\xB6") return "Zenless Zone Zero"; // 絕區零
+    return name;
 }
 
 static std::string resolve_friendly_name(const std::string &exe_name, const std::string &window_title) {
@@ -149,13 +214,15 @@ static std::string resolve_friendly_name(const std::string &exe_name, const std:
     }
 #endif
 
-    // 若解析結果仍是通用引擎名稱 (如 Client-Win64-Shipping)，優先改用視窗標題
+    // 若依然是通用引擎名稱 (例如權限不足沒抓到安裝路徑)，才退回使用視窗標題
     if ((is_generic_engine_exe(exe_name) || friendly == base) && !window_title.empty()) {
         std::string clean_title = sanitize_filename(window_title);
         if (!clean_title.empty()) {
             friendly = clean_title;
         }
     }
+
+    friendly = sanitize_filename(apply_hado_aliases(friendly));
 
     cached_key = key;
     cached_friendly_name = friendly;
@@ -181,7 +248,6 @@ static void check_source(obs_source_t *src, EnumData *data) {
     std::string win_title;
     bool is_actively_hooked = false;
 
-    // 1. 只抓取目前 OBS 確實有掛載成功的執行中視窗 (hooked == true)
     proc_handler_t *ph = obs_source_get_proc_handler(src);
     if (ph) {
         calldata_t cd = {};
@@ -198,7 +264,6 @@ static void check_source(obs_source_t *src, EnumData *data) {
         calldata_free(&cd);
     }
 
-    // 若該來源目前根本沒有遊戲在跑 (未 hook)，直接跳過，避免抓到其他沒開的遊戲！
     if (!is_actively_hooked || exe_name.empty()) return;
 
     if (!is_excluded(exe_name, data->cfg->exclusions_csv)) {
