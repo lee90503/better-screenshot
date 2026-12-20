@@ -1,13 +1,3 @@
-/*
-Better Screenshot - An OBS plugin to take screenshots with more control over the output.
-Copyright (C) <2026> <@MMLTECH> <https://www.youtube.com/@mmltech> <https://streamrsc.com>
-
-This program is free software; you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation; either version 2 of the License, or
-(at your option) any later version.
-*/
-
 #include "settings.hpp"
 
 #include <obs-module.h>
@@ -36,6 +26,9 @@ constexpr const char *kSaveLocal = "save_local";
 constexpr const char *kUseRecordingFolder = "use_recording_folder";
 constexpr const char *kSavePath = "save_path";
 constexpr const char *kFilenamePrefix = "filename_prefix";
+constexpr const char *kAutoSubfolder = "auto_subfolder";
+constexpr const char *kGameFallback = "game_fallback";
+constexpr const char *kGameExclusions = "game_exclusions";
 constexpr const char *kCopyToClipboard = "copy_to_clipboard";
 constexpr const char *kWebhookUrl = "webhook_url";
 constexpr const char *kWebhookMessage = "webhook_message";
@@ -96,6 +89,11 @@ void Settings::sanitize()
 	if (filenamePrefix.isEmpty())
 		filenamePrefix = QStringLiteral("Screenshot");
 
+	gameFallback = gameFallback.trimmed();
+	if (gameFallback.isEmpty())
+		gameFallback = QStringLiteral("Desktop");
+
+	gameExclusions = gameExclusions.trimmed();
 	webhookUrl = webhookUrl.trimmed();
 }
 
@@ -107,6 +105,9 @@ void SettingsStore::fromData(obs_data_t *data, Settings &settings)
 	obs_data_set_default_bool(data, kUseRecordingFolder, false);
 	obs_data_set_default_string(data, kSavePath, "");
 	obs_data_set_default_string(data, kFilenamePrefix, "Screenshot");
+	obs_data_set_default_bool(data, kAutoSubfolder, true);
+	obs_data_set_default_string(data, kGameFallback, "Desktop");
+	obs_data_set_default_string(data, kGameExclusions, "explorer.exe, chrome.exe, msedge.exe, firefox.exe, Discord.exe");
 	obs_data_set_default_bool(data, kCopyToClipboard, false);
 	obs_data_set_default_string(data, kWebhookUrl, "");
 	obs_data_set_default_string(data, kWebhookMessage, "");
@@ -119,6 +120,9 @@ void SettingsStore::fromData(obs_data_t *data, Settings &settings)
 	settings.useRecordingFolder = obs_data_get_bool(data, kUseRecordingFolder);
 	settings.savePath = QString::fromUtf8(obs_data_get_string(data, kSavePath));
 	settings.filenamePrefix = QString::fromUtf8(obs_data_get_string(data, kFilenamePrefix));
+	settings.autoSubfolder = obs_data_get_bool(data, kAutoSubfolder);
+	settings.gameFallback = QString::fromUtf8(obs_data_get_string(data, kGameFallback));
+	settings.gameExclusions = QString::fromUtf8(obs_data_get_string(data, kGameExclusions));
 	settings.copyToClipboard = obs_data_get_bool(data, kCopyToClipboard);
 	settings.webhookUrl = QString::fromUtf8(obs_data_get_string(data, kWebhookUrl));
 	settings.webhookMessage = QString::fromUtf8(obs_data_get_string(data, kWebhookMessage));
@@ -136,6 +140,9 @@ void SettingsStore::toData(const Settings &settings, obs_data_t *data)
 	obs_data_set_bool(data, kUseRecordingFolder, settings.useRecordingFolder);
 	obs_data_set_string(data, kSavePath, settings.savePath.toUtf8().constData());
 	obs_data_set_string(data, kFilenamePrefix, settings.filenamePrefix.toUtf8().constData());
+	obs_data_set_bool(data, kAutoSubfolder, settings.autoSubfolder);
+	obs_data_set_string(data, kGameFallback, settings.gameFallback.toUtf8().constData());
+	obs_data_set_string(data, kGameExclusions, settings.gameExclusions.toUtf8().constData());
 	obs_data_set_bool(data, kCopyToClipboard, settings.copyToClipboard);
 	obs_data_set_string(data, kWebhookUrl, settings.webhookUrl.toUtf8().constData());
 	obs_data_set_string(data, kWebhookMessage, settings.webhookMessage.toUtf8().constData());
