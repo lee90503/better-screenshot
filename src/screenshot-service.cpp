@@ -1,15 +1,6 @@
-/*
-Better Screenshot - An OBS plugin to take screenshots with more control over the output.
-Copyright (C) <2026> <@MMLTECH> <https://www.youtube.com/@mmltech> <https://streamrsc.com>
-
-This program is free software; you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation; either version 2 of the License, or
-(at your option) any later version.
-*/
-
 #include "screenshot-service.hpp"
 #include "screenshot-capture.hpp"
+#include "game-detector.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-module.h>
@@ -59,8 +50,6 @@ QWidget *mainWindow()
 	return static_cast<QWidget *>(obs_frontend_get_main_window());
 }
 
-/* The folder OBS records into, resolved the same way the built-in
- * screenshot feature does it. Empty if the profile is not available. */
 QString recordingFolder()
 {
 	config_t *config = obs_frontend_get_profile_config();
@@ -81,15 +70,12 @@ QString recordingFolder()
 	return path ? QString::fromUtf8(path) : QString();
 }
 
-/* The window a capture source is hooked to. */
 struct HookedWindow {
 	QString title;
 	QString executable;
 	bool isGameCapture = false;
 };
 
-/* Asks a game, window or (Linux) X window capture source which window it is
- * capturing, through the "get_hooked" procedure those sources provide. */
 bool queryHookedWindow(obs_source_t *source, HookedWindow &out)
 {
 	const char *id = obs_source_get_unversioned_id(source);
@@ -108,8 +94,6 @@ bool queryHookedWindow(obs_source_t *source, HookedWindow &out)
 	bool hooked = false;
 
 	if (proc_handler_call(ph, "get_hooked", &cd) && calldata_bool(&cd, "hooked")) {
-		/* Windows sources report "title" and "executable"; the Linux one
-		 * reports "name" and only the window class. */
 		const char *title = calldata_string(&cd, "title");
 		if (!title || !*title)
 			title = calldata_string(&cd, "name");
@@ -128,8 +112,6 @@ bool queryHookedWindow(obs_source_t *source, HookedWindow &out)
 	return hooked;
 }
 
-/* The window captured by a source visible in the program output, since that
- * is what the screenshot shows. A game capture wins over a window capture. */
 HookedWindow programHookedWindow(obs_source_t *programScene)
 {
 	HookedWindow result;
@@ -153,7 +135,6 @@ HookedWindow programHookedWindow(obs_source_t *programScene)
 	return result;
 }
 
-/* Makes a value safe to put in a file name and in OBS's filename formatting. */
 QString fileNameSafe(QString value)
 {
 	static const QString invalid = QStringLiteral("\\/:*?\"<>|");
@@ -174,18 +155,22 @@ QString fileNameSafe(QString value)
 	while (value.endsWith(QLatin1Char('.')) || value.endsWith(QLatin1Char(' ')))
 		value.chop(1);
 
-	/* OBS's formatter turns "%%" back into a single "%". */
 	value.replace(QLatin1Char('%'), QStringLiteral("%%"));
 	return value;
 }
 
-/* Expands %TITLE, %EXECUTABLE, %SCENE and %COLLECTION (the variables of the
- * Record Rename plugin) before OBS's own formatting runs, which would
- * otherwise drop the "%" and leave the bare word. A variable without a value
- * expands to nothing. */
-QString expandVariables(const QString &format)
+QString resolveGameName(const Settings &settings)
 {
-	static const QRegularExpression pattern(QStringLiteral("%%|%(TITLE|EXECUTABLE|SCENE|COLLECTION)"));
+	GameDetectConfig cfg;
+	cfg.auto_subfolder = settings.autoSubfolder;
+	cfg.fallback_name = settings.gameFallback.toUtf8().toStdString();
+	cfg.exclusions_csv = settings.gameExclusions.toUtf8().toStdString();
+	return QString::fromStdString(detect_current_game_name(cfg));
+}
+
+QString expandVariables(const QString &format, const Settings &settings, const QString &preResolvedGame)
+{
+	static const QRegularExpression pattern(QStringLiteral("%%|%(GAME|TITLE|EXECUTABLE|SCENE|COLLECTION)"));
 
 	if (!format.contains(pattern))
 		return format;
@@ -193,6 +178,7 @@ QString expandVariables(const QString &format)
 	OBSSourceAutoRelease programScene = obs_frontend_get_current_scene();
 	HookedWindow window;
 	bool windowQueried = false;
+	QString gameName = preResolvedGame;
 
 	QString result;
 	qsizetype last = 0;
@@ -204,7 +190,7 @@ QString expandVariables(const QString &format)
 
 		const QString name = match.captured(1);
 		if (name.isEmpty()) {
-			result += match.captured(); /* an escaped "%%" stays for OBS */
+			result += match.captured();
 			continue;
 		}
 
@@ -214,7 +200,11 @@ QString expandVariables(const QString &format)
 		}
 
 		QString value;
-		if (name == QLatin1String("TITLE")) {
+		if (name == QLatin1String("GAME")) {
+			if (gameName.isEmpty())
+				gameName = resolveGameName(settings);
+			value = gameName;
+		} else if (name == QLatin1String("TITLE")) {
 			value = window.title;
 		} else if (name == QLatin1String("EXECUTABLE")) {
 			value = window.executable;
@@ -231,7 +221,6 @@ QString expandVariables(const QString &format)
 	}
 	result += format.mid(last);
 
-	/* Tidy the gap an empty variable leaves, e.g. "Screenshot  2026-...". */
 	if (expandedEmpty) {
 		static const QRegularExpression spaces(QStringLiteral(" {2,}"));
 		result.replace(spaces, QStringLiteral(" "));
@@ -241,11 +230,7 @@ QString expandVariables(const QString &format)
 	return result;
 }
 
-/* Builds "<prefix> <OBS filename formatting>.<ext>" with the formatting
- * configured in the profile, exactly like the built-in screenshot, and makes
- * the name unique unless the profile allows overwriting. Both parts may use
- * the variables expandVariables() handles. */
-QString buildFileName(const QString &prefix, const QString &ext, const QDir &dir)
+QString buildFileName(const Settings &settings, const QString &gameName, const QDir &dir)
 {
 	config_t *config = obs_frontend_get_profile_config();
 
@@ -253,17 +238,17 @@ QString buildFileName(const QString &prefix, const QString &ext, const QDir &dir
 	const bool noSpace = config && config_get_bool(config, "SimpleOutput", "FileNameWithoutSpace");
 	const bool overwrite = config && config_get_bool(config, "Output", "OverwriteIfExists");
 
-	QString format = prefix;
+	QString format = settings.filenamePrefix;
 	if (!format.isEmpty() && !format.endsWith(QLatin1Char(' ')))
 		format += QLatin1Char(' ');
 	format += (formatting && *formatting) ? QString::fromUtf8(formatting)
 					      : QStringLiteral("%CCYY-%MM-%DD %hh-%mm-%ss");
-	format = expandVariables(format);
+	format = expandVariables(format, settings, gameName);
 	if (format.isEmpty())
 		format = QStringLiteral("%CCYY-%MM-%DD %hh-%mm-%ss");
 
-	BPtr<char> generated =
-		os_generate_formatted_filename(ext.toUtf8().constData(), !noSpace, format.toUtf8().constData());
+	BPtr<char> generated = os_generate_formatted_filename(settings.format.toUtf8().constData(), !noSpace,
+							      format.toUtf8().constData());
 	const QString base = QString::fromUtf8(generated.Get());
 
 	if (overwrite || !dir.exists(base))
@@ -303,9 +288,6 @@ bool encodeImage(const QImage &image, const QString &format, int quality, QByteA
 	return true;
 }
 
-/* Qt only looks for its TLS backend plugin in its library paths. OBS does
- * not ship one on Windows, so the plugin bundles qschannelbackend.dll in a
- * "tls" folder next to its own DLL and registers that folder once. */
 void configureQtTlsPluginPath()
 {
 	static bool configured = false;
@@ -405,11 +387,19 @@ void ScreenshotService::onCaptureReady(const QImage &image)
 
 bool ScreenshotService::prepareOutputPath(Job &job)
 {
-	const QString folder = job.settings.useRecordingFolder ? recordingFolder() : job.settings.savePath;
+	QString folder = job.settings.useRecordingFolder ? recordingFolder() : job.settings.savePath;
 	if (folder.trimmed().isEmpty()) {
 		job.error = job.settings.useRecordingFolder ? T("Error.RecordingFolderUnavailable")
 							    : T("Warn.ChooseFolder");
 		return false;
+	}
+
+	QString gameName;
+	if (job.settings.autoSubfolder) {
+		gameName = resolveGameName(job.settings);
+		if (!gameName.isEmpty()) {
+			folder = QDir(folder).filePath(gameName);
+		}
 	}
 
 	QDir dir(folder);
@@ -418,11 +408,10 @@ bool ScreenshotService::prepareOutputPath(Job &job)
 		return false;
 	}
 
-	job.filePath = dir.filePath(buildFileName(job.settings.filenamePrefix, job.settings.format, dir));
+	job.filePath = dir.filePath(buildFileName(job.settings, gameName, dir));
 	return true;
 }
 
-/* Worker thread: only touches the job. */
 void ScreenshotService::encode(const JobPtr &job)
 {
 	const Settings &s = job->settings;
@@ -453,7 +442,6 @@ void ScreenshotService::encode(const JobPtr &job)
 		job->webhookFileName = QStringLiteral("%1.%2").arg(stem, webhookFormat);
 	}
 
-	/* The pixels are no longer needed; release them before the job travels back. */
 	job->image = QImage();
 }
 
@@ -567,7 +555,6 @@ void ScreenshotService::upload(const JobPtr &job)
 void ScreenshotService::complete(const JobPtr &job)
 {
 	if (!job->error.isEmpty()) {
-		/* Report what did work before the failure, e.g. a saved file. */
 		QString message = job->error;
 		if (!job->actions.isEmpty())
 			message +=
