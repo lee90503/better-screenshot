@@ -1,13 +1,3 @@
-/*
-Better Screenshot - An OBS plugin to take screenshots with more control over the output.
-Copyright (C) <2026> <@MMLTECH> <https://www.youtube.com/@mmltech> <https://streamrsc.com>
-
-This program is free software; you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation; either version 2 of the License, or
-(at your option) any later version.
-*/
-
 #include "settings-dialog.hpp"
 
 #include <obs-module.h>
@@ -49,7 +39,6 @@ bool formatSupported(const QString &format)
 	return false;
 }
 
-/* Only formats the Qt build in this OBS can actually write are offered. */
 QComboBox *createFormatCombo(const QString &current)
 {
 	auto *combo = new QComboBox();
@@ -117,7 +106,7 @@ SettingsDialog::SettingsDialog(const Settings &settings, QWidget *parent) : QDia
 	browseButton = new QPushButton(T("Dialog.Browse"));
 
 	prefixEdit = new QLineEdit(settings.filenamePrefix);
-	prefixEdit->setToolTip(T("Dialog.FilenamePrefix.Tooltip"));
+	prefixEdit->setToolTip(QStringLiteral("Supports %GAME, %TITLE, %EXECUTABLE, %SCENE, %COLLECTION"));
 
 	localLayout->addWidget(saveLocalCheck, 0, 0, 1, 3);
 	localLayout->addWidget(useRecordingFolderCheck, 1, 0, 1, 3);
@@ -126,6 +115,20 @@ SettingsDialog::SettingsDialog(const Settings &settings, QWidget *parent) : QDia
 	localLayout->addWidget(browseButton, 2, 2);
 	localLayout->addWidget(new QLabel(T("Dialog.FilenamePrefix")), 3, 0);
 	localLayout->addWidget(prefixEdit, 3, 1, 1, 2);
+
+	/* Game Auto-Categorization (Hadowplay Style) */
+	auto *gameGroup = new QGroupBox(QStringLiteral("Game Auto-Categorize (Hadowplay)"));
+	auto *gameLayout = new QFormLayout(gameGroup);
+
+	autoSubfolderCheck = new QCheckBox(QStringLiteral("Auto-create game subfolder"));
+	autoSubfolderCheck->setChecked(settings.autoSubfolder);
+
+	gameFallbackEdit = new QLineEdit(settings.gameFallback);
+	gameExclusionsEdit = new QLineEdit(settings.gameExclusions);
+
+	gameLayout->addRow(autoSubfolderCheck);
+	gameLayout->addRow(QStringLiteral("Fallback Folder:"), gameFallbackEdit);
+	gameLayout->addRow(QStringLiteral("Exclusions (.exe):"), gameExclusionsEdit);
 
 	/* Discord */
 	auto *discordGroup = new QGroupBox(T("Dialog.Group.Discord"));
@@ -153,6 +156,7 @@ SettingsDialog::SettingsDialog(const Settings &settings, QWidget *parent) : QDia
 
 	rootLayout->addWidget(captureGroup);
 	rootLayout->addWidget(localGroup);
+	rootLayout->addWidget(gameGroup);
 	rootLayout->addWidget(discordGroup);
 	rootLayout->addWidget(buttons);
 
@@ -160,6 +164,7 @@ SettingsDialog::SettingsDialog(const Settings &settings, QWidget *parent) : QDia
 	connect(webhookFormatCombo, &QComboBox::currentIndexChanged, this, &SettingsDialog::updateEnabledState);
 	connect(saveLocalCheck, &QCheckBox::toggled, this, &SettingsDialog::updateEnabledState);
 	connect(useRecordingFolderCheck, &QCheckBox::toggled, this, &SettingsDialog::updateEnabledState);
+	connect(autoSubfolderCheck, &QCheckBox::toggled, this, &SettingsDialog::updateEnabledState);
 	connect(webhookFormatCheck, &QCheckBox::toggled, this, &SettingsDialog::updateEnabledState);
 	connect(webhookEdit, &QLineEdit::textChanged, this, &SettingsDialog::updateEnabledState);
 
@@ -196,6 +201,9 @@ void SettingsDialog::updateEnabledState()
 	pathEdit->setEnabled(customFolder);
 	browseButton->setEnabled(customFolder);
 	prefixEdit->setEnabled(save);
+	autoSubfolderCheck->setEnabled(save);
+	gameFallbackEdit->setEnabled(save && autoSubfolderCheck->isChecked());
+	gameExclusionsEdit->setEnabled(save && autoSubfolderCheck->isChecked());
 
 	webhookFormatCheck->setEnabled(webhook);
 	webhookFormatCombo->setEnabled(customWebhookFormat);
@@ -211,6 +219,9 @@ Settings SettingsDialog::collect() const
 	s.useRecordingFolder = useRecordingFolderCheck->isChecked();
 	s.savePath = pathEdit->text().trimmed();
 	s.filenamePrefix = prefixEdit->text().trimmed();
+	s.autoSubfolder = autoSubfolderCheck->isChecked();
+	s.gameFallback = gameFallbackEdit->text().trimmed();
+	s.gameExclusions = gameExclusionsEdit->text().trimmed();
 	s.copyToClipboard = clipboardCheck->isChecked();
 	s.webhookUrl = webhookEdit->text().trimmed();
 	s.webhookMessage = messageEdit->toPlainText();
