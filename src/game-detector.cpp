@@ -1,13 +1,16 @@
 #include "game-detector.hpp"
 #include <obs-frontend-api.h>
 #include <util/platform.h>
-#include <windows.h>
-#include <psapi.h>
 #include <algorithm>
+#include <cstring>
 #include <sstream>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <psapi.h>
 #pragma comment(lib, "version.lib")
 #pragma comment(lib, "psapi.lib")
+#endif
 
 std::string sanitize_filename(const std::string &raw) {
     std::string out = raw;
@@ -22,6 +25,7 @@ std::string sanitize_filename(const std::string &raw) {
     return out;
 }
 
+#ifdef _WIN32
 static std::string wide_to_utf8(const std::wstring &wstr) {
     if (wstr.empty()) return "";
     int size = WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), -1, nullptr, 0, nullptr, nullptr);
@@ -70,21 +74,6 @@ static std::string get_friendly_exe_name(const std::wstring &exe_path, const std
     return sanitize_filename(base);
 }
 
-static bool is_excluded(const std::string &exe_name, const std::string &csv) {
-    std::string lower_exe = exe_name;
-    std::transform(lower_exe.begin(), lower_exe.end(), lower_exe.begin(), ::tolower);
-
-    std::stringstream ss(csv);
-    std::string item;
-    while (std::getline(ss, item, ',')) {
-        item.erase(0, item.find_first_not_of(" \t"));
-        item.erase(item.find_last_not_of(" \t") + 1);
-        std::transform(item.begin(), item.end(), item.begin(), ::tolower);
-        if (!item.empty() && item == lower_exe) return true;
-    }
-    return false;
-}
-
 static std::wstring find_exe_path_by_name(const std::string &target_exe) {
     std::wstring w_target = utf8_to_wide(target_exe);
     std::transform(w_target.begin(), w_target.end(), w_target.begin(), ::towlower);
@@ -114,60 +103,109 @@ static std::wstring find_exe_path_by_name(const std::string &target_exe) {
     }
     return L"";
 }
+#endif
+
+static bool is_excluded(const std::string &exe_name, const std::string &csv) {
+    std::string lower_exe = exe_name;
+    std::transform(lower_exe.begin(), lower_exe.end(), lower_exe.begin(), ::tolower);
+
+    std::stringstream ss(csv);
+    std::string item;
+    while (std::getline(ss, item, ',')) {
+        item.erase(0, item.find_first_not_of(" \t"));
+        size_t last = item.find_last_not_of(" \t");
+        if (last != std::string::npos) item.erase(last + 1);
+        std::transform(item.begin(), item.end(), item.begin(), ::tolower);
+        if (!item.empty() && item == lower_exe) return true;
+    }
+    return false;
+}
+
+static std::string resolve_friendly_name(const std::string &exe_name) {
+    static std::string cached_exe;
+    static std::string cached_friendly_name;
+    if (exe_name == cached_exe && !cached_friendly_name.empty()) {
+        return cached_friendly_name;
+    }
+
+    size_t dot = exe_name.rfind('.');
+    std::string base = (dot != std::string::npos) ? exe_name.substr(0, dot) : exe_name;
+    std::string friendly = sanitize_filename(base);
+
+#ifdef _WIN32
+    std::wstring full_path = find_exe_path_by_name(exe_name);
+    if (!full_path.empty()) {
+        friendly = get_friendly_exe_name(full_path, exe_name);
+    }
+#endif
+
+    cached_exe = exe_name;
+    cached_friendly_name = friendly;
+    return friendly;
+}
 
 struct EnumData {
     const GameDetectConfig *cfg;
     std::string found_game;
+    bool found_is_game_capture = false;
 };
 
-static bool check_scene_item(obs_scene_t *, obs_sceneitem_t *item, void *param) {
-    auto *data = static_cast<EnumData*>(param);
-    if (!data->found_game.empty()) return false;
-    if (!obs_sceneitem_visible(item)) return true;
-
-    obs_source_t *src = obs_sceneitem_get_source(item);
+static void check_source(obs_source_t *src, EnumData *data) {
+    if (data->found_is_game_capture) return;
     const char *id = obs_source_get_unversioned_id(src);
-    if (!id) return true;
+    if (!id) return;
 
-    if (strcmp(id, "game_capture") == 0 || strcmp(id, "window_capture") == 0) {
+    const bool is_game = strcmp(id, "game_capture") == 0;
+    if (!is_game && strcmp(id, "window_capture") != 0 && strcmp(id, "xcomposite_input") != 0)
+        return;
+
+    std::string exe_name;
+
+    // 1. 優先透過 OBS 內建 get_hooked 取得實際掛載的執行檔名稱
+    proc_handler_t *ph = obs_source_get_proc_handler(src);
+    if (ph) {
+        calldata_t cd = {};
+        if (proc_handler_call(ph, "get_hooked", &cd) && calldata_bool(&cd, "hooked")) {
+            const char *exec = calldata_string(&cd, "executable");
+            if (!exec || !*exec) exec = calldata_string(&cd, "class");
+            if (exec && *exec) exe_name = exec;
+        }
+        calldata_free(&cd);
+    }
+
+    // 2. 若尚未 hook 或為視窗擷取設定字串，則從 window 屬性解析
+    if (exe_name.empty()) {
         obs_data_t *settings = obs_source_get_settings(src);
         const char *win_str = obs_data_get_string(settings, "window");
         if (win_str && *win_str) {
             std::string s(win_str);
             size_t last_colon = s.rfind(':');
             if (last_colon != std::string::npos) {
-                std::string exe_name = s.substr(last_colon + 1);
-                if (!exe_name.empty() && !is_excluded(exe_name, data->cfg->exclusions_csv)) {
-                    static std::string cached_exe;
-                    static std::string cached_friendly_name;
-                    if (exe_name == cached_exe && !cached_friendly_name.empty()) {
-                        data->found_game = cached_friendly_name;
-                    } else {
-                        std::wstring full_path = find_exe_path_by_name(exe_name);
-                        std::string friendly = !full_path.empty()
-                            ? get_friendly_exe_name(full_path, exe_name)
-                            : sanitize_filename(exe_name.substr(0, exe_name.rfind('.')));
-                        cached_exe = exe_name;
-                        cached_friendly_name = friendly;
-                        data->found_game = friendly;
-                    }
-                }
+                exe_name = s.substr(last_colon + 1);
             }
         }
         obs_data_release(settings);
     }
-    return data->found_game.empty();
+
+    if (!exe_name.empty() && !is_excluded(exe_name, data->cfg->exclusions_csv)) {
+        if (data->found_game.empty() || is_game) {
+            data->found_game = resolve_friendly_name(exe_name);
+            data->found_is_game_capture = is_game;
+        }
+    }
 }
 
 std::string detect_current_game_name(const GameDetectConfig &cfg) {
     obs_source_t *scene_src = obs_frontend_get_current_scene();
     if (!scene_src) return sanitize_filename(cfg.fallback_name);
 
-    obs_scene_t *scene = obs_scene_from_source(scene_src);
-    EnumData data{ &cfg, "" };
-    if (scene) {
-        obs_scene_enum_items(scene, check_scene_item, &data);
-    }
+    EnumData data{ &cfg, "", false };
+    obs_source_enum_active_tree(
+        scene_src,
+        [](obs_source_t *, obs_source_t *child, void *param) {
+            check_source(child, static_cast<EnumData *>(param));
+        },
+        &data);
     obs_source_release(scene_src);
 
     if (!data.found_game.empty()) return data.found_game;
