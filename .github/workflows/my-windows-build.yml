@@ -6,30 +6,45 @@ on:
     branches: [main]
 
 jobs:
-  build-windows:
-    runs-on: windows-latest
+  windows-build:
+    name: Build for Windows 🪟
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 0
 
-      - name: Setup OBS build dependencies
-        uses: obsproject/obs-build-dependencies-action@v1
+      - name: Set Up Environment 🔧
+        id: setup
+        run: |
+          $BuildSpec = Get-Content -Path buildspec.json -Raw | ConvertFrom-Json
+          $ProductName = $BuildSpec.name
+          $ProductVersion = $BuildSpec.version
+          $CommitHash = "${{ github.sha }}".Substring(0, 9)
+
+          "pluginName=${ProductName}" >> $env:GITHUB_OUTPUT
+          "pluginVersion=${ProductVersion}" >> $env:GITHUB_OUTPUT
+          "commitHash=${CommitHash}" >> $env:GITHUB_OUTPUT
+
+      - name: Build Plugin 🧱
+        uses: ./.github/actions/build-plugin
         with:
-          target: windows-x64
+          target: x64
+          config: RelWithDebInfo
 
-      - name: Configure CMake
-        run: cmake -B build_x64 -G "Visual Studio 17 2022" -A x64 -DENABLE_FRONTEND_API=ON -DENABLE_QT=ON
+      - name: Package Plugin 📀
+        uses: ./.github/actions/package-plugin
+        with:
+          target: x64
+          config: RelWithDebInfo
+          package: true
 
-      - name: Build
-        run: cmake --build build_x64 --config RelWithDebInfo
-
-      - name: Package
-        run: cmake --install build_x64 --config RelWithDebInfo --prefix release
-
-      - name: Upload Artifact
+      - name: Upload Artifacts 📡
         uses: actions/upload-artifact@v4
         with:
-          name: better-screenshot-windows-x64
-          path: release/**
+          name: ${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-windows-x64-${{ steps.setup.outputs.commitHash }}
+          path: ${{ github.workspace }}/release/${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-windows-x64*.*
