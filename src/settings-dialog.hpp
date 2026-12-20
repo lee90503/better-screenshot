@@ -1,13 +1,3 @@
-/*
-Better Screenshot - An OBS plugin to take screenshots with more control over the output.
-Copyright (C) <2026> <@MMLTECH> <https://www.youtube.com/@mmltech> <https://streamrsc.com>
-
-This program is free software; you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation; either version 2 of the License, or
-(at your option) any later version.
-*/
-
 #pragma once
 
 #include "settings.hpp"
@@ -28,8 +18,6 @@ class SettingsDialog : public QDialog {
 
 public:
 	SettingsDialog(const Settings &settings, QWidget *parent = nullptr);
-
-	/* Only meaningful after exec() returned QDialog::Accepted. */
 	Settings result() const;
 
 protected:
@@ -47,6 +35,10 @@ private:
 	QLineEdit *pathEdit = nullptr;
 	QPushButton *browseButton = nullptr;
 	QLineEdit *prefixEdit = nullptr;
+
+	QCheckBox *autoSubfolderCheck = nullptr;
+	QLineEdit *gameFallbackEdit = nullptr;
+	QLineEdit *gameExclusionsEdit = nullptr;
 
 	QCheckBox *clipboardCheck = nullptr;
 
