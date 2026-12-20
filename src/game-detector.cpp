@@ -58,13 +58,14 @@ static std::string get_friendly_exe_name(const std::wstring &exe_path, const std
                 swprintf_s(sub_block, L"\\StringFileInfo\\%04x%04x\\FileDescription", lpTranslate[0].wLanguage, lpTranslate[0].wCodePage);
                 if (VerQueryValueW(ver_data.data(), sub_block, &buffer, &len) && len > 1) {
                     std::string desc = sanitize_filename(wide_to_utf8(static_cast<wchar_t*>(buffer)));
-                    if (!desc.empty()) return desc;
+                    // 過濾掉 Unreal Engine 等通用引擎預設描述
+                    if (!desc.empty() && desc != "Unreal Engine" && desc != "Client-Win64-Shipping") return desc;
                 }
 
                 swprintf_s(sub_block, L"\\StringFileInfo\\%04x%04x\\ProductName", lpTranslate[0].wLanguage, lpTranslate[0].wCodePage);
                 if (VerQueryValueW(ver_data.data(), sub_block, &buffer, &len) && len > 1) {
                     std::string prod = sanitize_filename(wide_to_utf8(static_cast<wchar_t*>(buffer)));
-                    if (!prod.empty()) return prod;
+                    if (!prod.empty() && prod != "Unreal Engine" && prod != "Client-Win64-Shipping") return prod;
                 }
             }
         }
@@ -121,10 +122,19 @@ static bool is_excluded(const std::string &exe_name, const std::string &csv) {
     return false;
 }
 
-static std::string resolve_friendly_name(const std::string &exe_name) {
-    static std::string cached_exe;
+static bool is_generic_engine_exe(const std::string &exe_name) {
+    std::string lower = exe_name;
+    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    return lower.find("-win64-shipping.exe") != std::string::npos ||
+           lower.find("-win32-shipping.exe") != std::string::npos ||
+           lower == "game.exe" || lower == "client.exe" || lower == "launcher.exe";
+}
+
+static std::string resolve_friendly_name(const std::string &exe_name, const std::string &window_title) {
+    static std::string cached_key;
     static std::string cached_friendly_name;
-    if (exe_name == cached_exe && !cached_friendly_name.empty()) {
+    std::string key = exe_name + "|" + window_title;
+    if (key == cached_key && !cached_friendly_name.empty()) {
         return cached_friendly_name;
     }
 
@@ -139,7 +149,15 @@ static std::string resolve_friendly_name(const std::string &exe_name) {
     }
 #endif
 
-    cached_exe = exe_name;
+    // 若解析結果仍是通用引擎名稱 (如 Client-Win64-Shipping)，優先改用視窗標題
+    if ((is_generic_engine_exe(exe_name) || friendly == base) && !window_title.empty()) {
+        std::string clean_title = sanitize_filename(window_title);
+        if (!clean_title.empty()) {
+            friendly = clean_title;
+        }
+    }
+
+    cached_key = key;
     cached_friendly_name = friendly;
     return friendly;
 }
@@ -160,36 +178,32 @@ static void check_source(obs_source_t *src, EnumData *data) {
         return;
 
     std::string exe_name;
+    std::string win_title;
+    bool is_actively_hooked = false;
 
-    // 1. 優先透過 OBS 內建 get_hooked 取得實際掛載的執行檔名稱
+    // 1. 只抓取目前 OBS 確實有掛載成功的執行中視窗 (hooked == true)
     proc_handler_t *ph = obs_source_get_proc_handler(src);
     if (ph) {
         calldata_t cd = {};
         if (proc_handler_call(ph, "get_hooked", &cd) && calldata_bool(&cd, "hooked")) {
+            is_actively_hooked = true;
             const char *exec = calldata_string(&cd, "executable");
             if (!exec || !*exec) exec = calldata_string(&cd, "class");
             if (exec && *exec) exe_name = exec;
+
+            const char *title = calldata_string(&cd, "title");
+            if (!title || !*title) title = calldata_string(&cd, "name");
+            if (title && *title) win_title = title;
         }
         calldata_free(&cd);
     }
 
-    // 2. 若尚未 hook 或為視窗擷取設定字串，則從 window 屬性解析
-    if (exe_name.empty()) {
-        obs_data_t *settings = obs_source_get_settings(src);
-        const char *win_str = obs_data_get_string(settings, "window");
-        if (win_str && *win_str) {
-            std::string s(win_str);
-            size_t last_colon = s.rfind(':');
-            if (last_colon != std::string::npos) {
-                exe_name = s.substr(last_colon + 1);
-            }
-        }
-        obs_data_release(settings);
-    }
+    // 若該來源目前根本沒有遊戲在跑 (未 hook)，直接跳過，避免抓到其他沒開的遊戲！
+    if (!is_actively_hooked || exe_name.empty()) return;
 
-    if (!exe_name.empty() && !is_excluded(exe_name, data->cfg->exclusions_csv)) {
+    if (!is_excluded(exe_name, data->cfg->exclusions_csv)) {
         if (data->found_game.empty() || is_game) {
-            data->found_game = resolve_friendly_name(exe_name);
+            data->found_game = resolve_friendly_name(exe_name, win_title);
             data->found_is_game_capture = is_game;
         }
     }
